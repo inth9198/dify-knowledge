@@ -1,0 +1,298 @@
+---
+description: Dify 플러그인 개발, manifest.yaml 구조, Tool/Model 플러그인 작성 관련 질문에 적용
+alwaysApply: false
+---
+
+# Dify 플러그인 개발 가이드
+
+공식 문서: https://docs.dify.ai/develop-plugin
+
+## 플러그인 개발 환경 설정
+
+### Dify Plugin SDK CLI 설치
+```bash
+# macOS
+curl -fsSL https://github.com/langgenius/dify-plugin-daemon/releases/download/v0.0.6/dify-plugin-darwin-arm64 -o dify
+chmod +x dify
+sudo mv dify /usr/local/bin/
+
+# Linux (x86_64)
+curl -fsSL https://github.com/langgenius/dify-plugin-daemon/releases/download/v0.0.6/dify-plugin-linux-amd64 -o dify
+chmod +x dify && sudo mv dify /usr/local/bin/
+```
+
+### 프로젝트 초기화
+```bash
+# 새 플러그인 프로젝트 생성
+dify plugin init
+
+# 원격 디버깅 설정 (개발 중 로컬에서 Dify 클라우드와 연결)
+dify plugin debug --host cloud.dify.ai --key your-debug-key
+```
+
+---
+
+## 플러그인 유형
+
+| 유형 | 설명 | 적합한 경우 |
+|------|------|-------------|
+| **Tool** | Agent/워크플로우에서 호출 가능한 도구 | 외부 API 연동, 데이터 처리 |
+| **Model** | 새로운 LLM 제공자 추가 | 커스텀 모델, 사내 LLM |
+| **Agent Strategy** | 에이전트 실행 전략 정의 | 커스텀 에이전트 로직 |
+| **Extension** | 외부 서비스 통합 (Webhook 등) | 알림, 이벤트 처리 |
+
+---
+
+## `manifest.yaml` 구조
+
+```yaml
+version: 0.0.2
+type: plugin
+author: your-github-id    # 반드시 GitHub 사용자 ID (오류 원인 1순위)
+name: my-tool-plugin
+label:
+  en_US: My Tool Plugin
+  zh_Hans: 我的工具插件
+  ko_KR: 내 도구 플러그인
+description:
+  en_US: Description of the plugin
+  ko_KR: 플러그인 설명
+icon: icon.svg             # 64x64 SVG 아이콘
+resource:
+  memory: 10485760         # 메모리 제한 (bytes, 기본 10MB)
+  permission:
+    tool:
+      enabled: true
+    model:
+      enabled: false
+      llm: false
+      text_embedding: false
+    storage:
+      enabled: false       # 영구 저장소 사용 여부
+      size: 1048576        # 저장소 크기 (bytes)
+plugins:
+  tools:
+    - provider/tools/my_tool.yaml    # Tool 플러그인 정의 파일 경로
+```
+
+---
+
+## Tool 플러그인 개발
+
+### 디렉토리 구조
+```
+my-tool-plugin/
+├── manifest.yaml
+├── icon.svg
+├── provider/
+│   ├── my_provider.yaml        # 제공자 정의
+│   └── tools/
+│       └── my_tool.yaml        # 도구 정의
+└── tools/
+    └── my_tool.py              # 도구 실행 코드
+```
+
+### 제공자 정의 (`provider/my_provider.yaml`)
+```yaml
+identity:
+  author: your-github-id
+  name: my_provider
+  label:
+    en_US: My Provider
+    ko_KR: 내 제공자
+  description:
+    en_US: My custom tool provider
+  icon: icon.svg
+credentials_for_provider:
+  api_key:
+    type: secret-input
+    required: false
+    label:
+      en_US: API Key
+    placeholder:
+      en_US: Enter your API key
+tools:
+  - tools/my_tool
+```
+
+### 도구 정의 (`provider/tools/my_tool.yaml`)
+```yaml
+identity:
+  name: my_tool
+  author: your-github-id
+  label:
+    en_US: My Tool
+    ko_KR: 내 도구
+description:
+  human:
+    en_US: Description for humans
+  llm: Description for LLM to understand when to use this tool
+parameters:
+  - name: query
+    type: string
+    required: true
+    label:
+      en_US: Query
+    human_description:
+      en_US: The search query
+    llm_description: The query to search for
+    form: llm          # llm (AI가 결정) 또는 form (사용자 입력)
+  - name: max_results
+    type: number
+    required: false
+    default: 5
+    label:
+      en_US: Max Results
+    form: form
+output:
+  type: string          # string, number, object, array, files
+```
+
+### 도구 실행 코드 (`tools/my_tool.py`)
+```python
+from typing import Any, Generator
+from dify_plugin import Tool
+from dify_plugin.entities.tool import ToolInvokeMessage
+
+class MyTool(Tool):
+    def _invoke(
+        self,
+        tool_parameters: dict[str, Any]
+    ) -> Generator[ToolInvokeMessage, None, None]:
+        query = tool_parameters.get("query", "")
+        max_results = tool_parameters.get("max_results", 5)
+        
+        try:
+            # 도구 로직 구현
+            results = self._do_search(query, max_results)
+            
+            # 텍스트 결과 반환
+            yield self.create_text_message(f"검색 결과: {results}")
+            
+            # JSON 결과 반환 (구조화된 데이터)
+            yield self.create_json_message({"results": results, "count": len(results)})
+            
+            # 링크 반환
+            yield self.create_link_message("https://example.com")
+            
+        except Exception as e:
+            yield self.create_text_message(f"오류 발생: {str(e)}")
+    
+    def _do_search(self, query: str, max_results: int) -> list:
+        # 실제 검색 로직
+        api_key = self.runtime.credentials.get("api_key", "")
+        # ... API 호출 ...
+        return []
+```
+
+---
+
+## Model 플러그인 개발
+
+```yaml
+# manifest.yaml (모델 플러그인)
+plugins:
+  models:
+    - provider/models/my_model_provider.yaml
+```
+
+```python
+# 모델 플러그인 구현
+from dify_plugin import ModelProvider
+
+class MyModelProvider(ModelProvider):
+    def validate_provider_credentials(self, credentials: dict) -> None:
+        # API 키 유효성 검증
+        pass
+```
+
+---
+
+## 플러그인 패키징 및 배포
+
+```bash
+# 로컬 패키지 파일 생성 (.difypkg)
+dify plugin package ./my-tool-plugin
+
+# Dify 대시보드에서 설치
+# Workspace → Plugins → Install from local package → .difypkg 파일 업로드
+
+# GitHub으로 배포
+# GitHub 저장소에 코드 푸시 후
+# Dify에서 GitHub URL로 설치 가능
+
+# Marketplace 출시 (공개 배포)
+# https://marketplace.dify.ai 에 제출
+```
+
+---
+
+## 로컬 디버깅
+
+```bash
+# 1. Dify 설정에서 원격 디버깅 활성화
+#    Workspace → Plugins → Debug → Debug Key 복사
+
+# 2. 로컬에서 디버그 모드로 실행
+dify plugin debug \
+  --host your-dify-instance.com \
+  --key your-debug-key \
+  ./my-tool-plugin
+
+# 3. Dify 대시보드에서 플러그인이 "Debugging" 상태로 표시됨
+# 4. 실제 워크플로우에서 플러그인 테스트 가능
+# 5. 로컬 코드 수정 → 즉시 반영
+```
+
+---
+
+## 플러그인 설치 문제 해결
+
+### "plugin_unique_identifier is not valid" 오류
+```yaml
+# 원인: manifest.yaml의 author 필드가 GitHub ID와 불일치
+# 해결: manifest.yaml 수정
+author: your-actual-github-username   # GitHub 로그인 ID 정확히 입력
+```
+
+### 서명 검증 오류
+```env
+# Dify .env에 추가 (셀프호스팅 전용)
+FORCE_VERIFYING_SIGNATURE=false
+# 이후 docker compose restart api worker
+```
+
+### 플러그인 메모리 초과
+```yaml
+# manifest.yaml에서 메모리 증가
+resource:
+  memory: 52428800   # 50MB로 증가
+```
+
+---
+
+## 유용한 Dify Plugin SDK API
+
+```python
+from dify_plugin import Tool
+from dify_plugin.entities.tool import ToolInvokeMessage
+
+# 메시지 생성 메서드
+self.create_text_message(text: str)              # 일반 텍스트
+self.create_json_message(data: dict)             # JSON 데이터
+self.create_link_message(url: str)               # 링크
+self.create_image_message(image_url: str)        # 이미지 URL
+self.create_blob_message(blob: bytes, meta: dict) # 바이너리 파일
+
+# 자격증명 접근
+self.runtime.credentials["api_key"]
+
+# 로깅
+import logging
+logger = logging.getLogger(__name__)
+logger.info("로그 메시지")
+
+# 저장소 (manifest에서 storage 활성화 필요)
+self.storage.set("key", "value")
+value = self.storage.get("key")
+```
